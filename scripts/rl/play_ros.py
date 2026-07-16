@@ -276,6 +276,16 @@ from utils.logger import CSVLogger
 # config shortcuts
 algorithm = args_cli.algorithm.lower()
 
+#def getExtrinsics(camera_pos, camera_quat, gate_pos):
+#    K = getIntrinsics()
+
+#def getIntrinsics():
+    
+
+
+
+
+
 
 def main():
     """Play with skrl agent, bridged to ROS 2 for state pub + RC override actions."""
@@ -344,6 +354,14 @@ def main():
     # wrap around environment for skrl
     env = SkrlVecEnvWrapper(env, ml_framework=args_cli.ml_framework)  # same as: `wrap_env(env, wrapper="auto")`
 
+    track_cfg = env_cfg.scene.track
+    gates = {}
+
+    for name, obj_cfg in track_cfg.object_cfgs.items():
+        pos = obj_cfg.init_state.pos   # (x, y, z)
+        rot = obj_cfg.init_state.rot   # quaternion (w, x, y, z)
+        gates[name] = {"pos": pos, "rot": rot}
+
     # configure and instantiate the skrl runner
     # https://skrl.readthedocs.io/en/latest/api/utils/runner.html
     experiment_cfg["trainer"]["close_environment_at_exit"] = False
@@ -369,7 +387,8 @@ def main():
     num_episode = 0
 
     # saving camera_output locally
-    camera_out_dir = f"camerapov/{args_cli.task}"
+    scene_name = env_cfg.scene.scene_name.split('_')[0]
+    camera_out_dir = f"camerapov/{args_cli.task}/{scene_name}"
     if args_cli.save_cam:
         os.makedirs(camera_out_dir, exist_ok = True)
 
@@ -425,7 +444,12 @@ def main():
             obs, rew, terminated, truncated, info = env.step(actions)
 
         camera_data = env.scene["tiled_camera"].data.output["rgb"].detach().cpu().numpy().squeeze()
+
+        
+        cam = env.scene["tiled_camera"]
         imu_data = env.scene["imu"].data
+        camera_pos = cam.data.pos_w[0]
+        cam_quat = cam.data.quat_w_ros[0]
 
 
         if args_cli.save_cam:

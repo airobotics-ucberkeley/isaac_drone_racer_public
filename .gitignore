@@ -74,3 +74,17 @@ _build
 
 # Teleop Recorded Dataset
 datasets
+
+#saved images
+camera_frames
+env_**_616*/
+
+#background scenes
+assets/scenes
+
+#ipynb checkpoints
+.ipynb_checkpoints
+
+#nobteooks
+*.ipynb
+

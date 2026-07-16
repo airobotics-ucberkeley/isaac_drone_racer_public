@@ -9,6 +9,7 @@
 import argparse
 
 from isaaclab.app import AppLauncher
+from PIL import Image as PIL_Image
 
 # add argparse arguments
 parser = argparse.ArgumentParser(description="Play a checkpoint of an RL agent from skrl.")
@@ -19,6 +20,7 @@ parser.add_argument(
 )
 parser.add_argument("--num_envs", type=int, default=None, help="Number of environments to simulate.")
 parser.add_argument("--task", type=str, default=None, help="Name of the task.")
+parser.add_argument("--save_cam", type = str, default = None, help = "Save drone pov camera data")
 parser.add_argument("--checkpoint", type=str, default=None, help="Path to model checkpoint.")
 parser.add_argument(
     "--use_pretrained_checkpoint",
@@ -69,6 +71,7 @@ import gymnasium as gym
 import skrl
 import torch
 from packaging import version
+import cv2
 
 # check for minimum supported skrl version
 SKRL_VERSION = "1.4.2"
@@ -94,9 +97,12 @@ from isaaclab_tasks.utils import (
     load_cfg_from_registry,
     parse_env_cfg,
 )
+from isaaclab.utils.math import combine_frame_transforms, matrix_from_quat
+
 
 import tasks  # noqa: F401
 from utils.logger import CSVLogger
+
 
 # config shortcuts
 algorithm = args_cli.algorithm.lower()
@@ -140,6 +146,7 @@ def main():
 
     # create isaac environment
     env = gym.make(args_cli.task, cfg=env_cfg, render_mode="rgb_array" if args_cli.video else None)
+    env.reset()
 
     # convert to single-agent instance if required by the RL algorithm
     if isinstance(env.unwrapped, DirectMARLEnv) and algorithm in ["ppo"]:
@@ -169,6 +176,84 @@ def main():
     # wrap around environment for skrl
     env = SkrlVecEnvWrapper(env, ml_framework=args_cli.ml_framework)  # same as: `wrap_env(env, wrapper="auto")`
 
+
+    track = env.scene["track"]
+    outer = 2.70
+    inner = 1.50
+    depth = 0.14
+    z_is_center = True
+    print("Num tracks: ", track.num_objects)
+
+    def gate_corners_midplane(pos_w, quat_w, size=1.50):   # size=1.5 inner, 2.7 outer
+        R = matrix_from_quat(quat_w.unsqueeze(0))[0]
+        center = pos_w.clone()
+        center[2] = center[2] + 1.35 
+        lateral, vertical = R[:, 1], R[:, 2]               # confirm column mapping
+        h = size / 2
+        sgn = torch.tensor([[-1.,1.],[1.,1.],[1.,-1.],[-1.,-1.]], device=pos_w.device)
+        #return torch.stack([center for s in sgn])  # (4,3)
+        return torch.stack([center + s[0]*h*lateral + s[1]*h*vertical for s in sgn])  # (4,3)
+    
+    def project_world_to_pixel(X_w, K, R_cw, t_cw):
+        width = 640
+        height = 480
+        # X_w: (...,3) world points
+        X_c = (R_cw @ X_w.unsqueeze(-1)).squeeze(-1) + t_cw   # camera frame
+        in_front = X_c[..., 2] > 0                            # +Z is depth in ROS frame
+        uvw = (K @ X_c.unsqueeze(-1)).squeeze(-1)
+        uv = uvw[..., :2] / uvw[..., 2:3]
+        in_view = (uv[...,0] >= 0) & (uv[...,0] < width) & \
+                (uv[...,1] >= 0) & (uv[...,1] < height)
+        return uv, in_front & in_view
+    
+    def draw_points(rgb, uv, vis, radius=6, color=(0, 0, 255), thickness=2):
+        img = rgb.copy()                       # don't mutate the original
+        if img.shape[2] == 4:                  # drop alpha if RGBA
+            img = cv2.cvtColor(img, cv2.COLOR_RGBA2BGR)
+        else:                                  # Isaac gives RGB; OpenCV wants BGR
+            img = cv2.cvtColor(img, cv2.COLOR_RGB2BGR)
+
+        uv_np  = uv.detach().cpu().numpy()
+        vis_np = vis.detach().cpu().numpy()
+
+        for (u, v), ok in zip(uv_np, vis_np):
+            if not ok:
+                continue
+            cv2.circle(img, (int(round(u)), int(round(v))), radius, color, thickness)
+
+        return img                              # BGR, ready for cv2.imwrite
+
+
+    gate_corners_w = torch.stack([
+        gate_corners_midplane(track.data.object_pos_w[0, g],
+                            track.data.object_quat_w[0, g])
+        for g in range(track.num_objects)
+        ]
+    )
+    K = env.scene["tiled_camera"].data.intrinsic_matrices[0]   # constant       
+
+
+    print("Gate Positions: ")
+    print(gate_corners_w)
+    print()
+
+    print("K")
+    print(K)
+    print()
+
+    fu, fv = 286.1049216472548, 379.74681979953806
+    cu, cv = 298.6928654543223, 259.9514882177658
+
+    K2 = torch.tensor([[fu, 0.0, cu],
+                    [0.0, fv, cv],
+                    [0.0, 0.0, 1.0]])
+
+    print("K2")
+    print(K2)
+    print()
+
+
+
     # configure and instantiate the skrl runner
     # https://skrl.readthedocs.io/en/latest/api/utils/runner.html
     experiment_cfg["trainer"]["close_environment_at_exit"] = False
@@ -186,6 +271,7 @@ def main():
     timestep = 0
     num_episode = 0
     # simulate environment
+    frame_count = 0
     while simulation_app.is_running():
         start_time = time.time()
 
@@ -201,12 +287,88 @@ def main():
                 actions = outputs[-1].get("mean_actions", outputs[0])
             # env stepping
             obs, rew, terminated, truncated, info = env.step(actions)
+
+
+        
+
+        camera_data = env.scene["tiled_camera"].data.output["rgb"].detach().cpu().numpy().squeeze()
+        cmd = env.command_manager.get_term("target")     # the GateTargetingCommand instance
+        imu_data = env.scene["imu"].data
+
+        cam = env.scene["tiled_camera"]
+        
+
+        robot = env.scene["robot"]
+        p_wb = robot.data.root_pos_w[0:1]      # (1,3)
+        q_wb = robot.data.root_quat_w[0:1]     # (1,4)
+        
+        #print("cam pos:", cam.data.pos_w[0].cpu().numpy(), "cam ori:", cam.data.quat_w_ros[0].cpu().numpy(), "robot:", env.scene["robot"].data.root_pos_w[0].cpu().numpy())
+
+       
+
+        # static offset from your OffsetCfg (pos=(0.14,0,0.05))
+        t_bc = torch.tensor([[0.14, 0.0, 0.05]], device=p_wb.device)
+        q_bc = torch.tensor([[1.0, 0.0, 0.0, 0.0]], device=p_wb.device)  # OffsetCfg rot (identity)
+
+        p_wc, q_wc = combine_frame_transforms(p_wb, q_wb, t_bc, q_bc)    # camera world pose, fresh every step
+
+        #p_wc = cam.data.pos_w[0]          # camera position in world, (3,)
+        #q_wc = cam.data.quat_w_ros[0]     # camera orientation, ROS/optical convention, (w,x,y,z)
+        #track = env.scene["track"]
+
+        #R_wc = matrix_from_quat(cam.data.quat_w_ros[0])
+        #R_cw = R_wc.transpose(-1, -2)
+        #t_cw = -R_cw @ cam.data.pos_w[0]    # extrinsics change because camera moved
+
+        R_opt_in_body = torch.tensor([[ 0.0,  0.0, 1.0],
+                              [-1.0,  0.0, 0.0],
+                              [ 0.0, -1.0, 0.0]], device=q_wc.device)
+
+        #R_wc = matrix_from_quat(q_wc) @ R_opt_in_body
+        #print("R_cw shape: ", R_wc.shape)
+        R_wc = matrix_from_quat(q_wc[0]) @ R_opt_in_body
+        R_cw = R_wc.transpose(-1, -2)
+        t_cw = -R_cw @ p_wc[0]    # extrinsics change because camera moved
+
+        g  = cmd.next_gate_idx[0].item()
+        uv, valid = project_world_to_pixel(gate_corners_w, K, R_cw, t_cw)  # reproject
+
+
+        
+        #print({k: tuple(v.shape) for k, v in vars(cmd).items()
+        #    if torch.is_tensor(v)})                    # one-time: spot the (num_envs,) int tensor
+        next_gate = cmd.next_gate_idx[0].item()          # index of the gate ahead, env 0
+
+        # either look it up in the track collection:
+        next_gate_pos_w = track.data.object_pos_w[0, next_gate]
+
+        #print("Next Gate: ", next_gate)
+        #print("Next Gate Pos", next_gate_pos_w )
+
+        
+
+        frame_count += 1
+        if args_cli.save_cam and frame_count%10==0:
+                
+            scene_name = env_cfg.scene_bg.split('_')[0]#env_cfg.scene.scene_name.split('_')[0]
+            camera_out_dir = f"{args_cli.save_cam}/{args_cli.task}/{scene_name}"
+            if args_cli.save_cam:
+                os.makedirs(camera_out_dir, exist_ok = True)
+            frame_filename = os.path.join(
+                        camera_out_dir, 
+                        f"frame_{frame_count}.png"
+                    )
+            #PIL_Image.fromarray(camera_data).save(frame_filename)
+            out = draw_points(camera_data, uv.reshape(-1, 2), valid.reshape(-1))
+            cv2.imwrite(frame_filename, out)
+            frame_count+=1
+
+
         if args_cli.video:
             timestep += 1
             # exit the play loop after recording one video
             if timestep == args_cli.video_length:
                 break
-        print(actions)
 
         # time delay for real-time evaluation
         sleep_time = dt - (time.time() - start_time)

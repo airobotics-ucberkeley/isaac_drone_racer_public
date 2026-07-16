@@ -10,6 +10,7 @@ import isaaclab.sim as sim_utils
 import isaaclab.utils.math as math_utils
 import torch
 from isaaclab.assets import RigidObjectCfg, RigidObjectCollectionCfg
+import os
 
 
 def generate_track(track_config: dict | None) -> RigidObjectCollectionCfg:
@@ -18,7 +19,7 @@ def generate_track(track_config: dict | None) -> RigidObjectCollectionCfg:
             f"gate_{gate_id}": RigidObjectCfg(
                 prim_path=f"/World/envs/env_.*/Gate_{gate_id}",
                 spawn=sim_utils.UsdFileCfg(
-                    usd_path="assets/gate/gate.usd",
+                    usd_path = os.path.abspath("assets/gate/gate_rebuilt_v2.usd"),
                     rigid_props=sim_utils.RigidBodyPropertiesCfg(
                         kinematic_enabled=True,
                         disable_gravity=True,

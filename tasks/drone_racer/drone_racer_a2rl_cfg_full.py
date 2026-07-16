@@ -31,6 +31,17 @@ def gate_transform(yaw):
 
 init_x = 10
 init_y = 34
+fu, fv = 286.1049216472548, 379.74681979953806
+cu, cv = 298.6928654543223, 259.9514882177658
+
+width = 640
+height = 480
+
+focal_length = 24.0
+
+x_aperture = focal_length * width / fu 
+y_aperture = focal_length * height / fv 
+
 
 
 @configclass
@@ -52,11 +63,11 @@ class DroneRacerSceneCfg(InteractiveSceneCfg):
             "5": {"pos": (19.0 - init_x, 6.0 - init_y, 0.0), "yaw": gate_transform((4 / 9) * torch.pi)},
             "6": {"pos": (14.0 - init_x, 14.0 - init_y, 0.0), "yaw": gate_transform((1 / 2) * torch.pi)},
             "7": {"pos": (9.0 - init_x, 6.0 - init_y, 0.0), "yaw":gate_transform( - (1 / 10) * torch.pi + torch.pi)},
-            "8": {"pos": (9.0 - init_x, 6.0 - init_y, 2.5), "yaw":gate_transform( - (1 / 10) * torch.pi)},
+            "8": {"pos": (9.0 - init_x, 6.0 - init_y, 2.75), "yaw":gate_transform( - (1 / 10) * torch.pi)},
             "9": {"pos": (8.0 - init_x, 14.0 - init_y, 0.0), "yaw": gate_transform((1 / 10) * torch.pi)},
             "10": {"pos": (6.0 - init_x, 22.0 - init_y, 0.0), "yaw": gate_transform(- (1 / 10) * torch.pi)},
             "11": {"pos": (8.0 - init_x, 30.0 - init_y, 0.0), "yaw": gate_transform(- (1 / 4) * torch.pi)},
-            "12": {"pos": (8.0 - init_x, 30.0 - init_y, 2.5), "yaw": gate_transform(- (1 / 4) * torch.pi)},
+            "12": {"pos": (8.0 - init_x, 30.0 - init_y, 2.75), "yaw": gate_transform(- (1 / 4) * torch.pi)},
             "13": {"pos": (8.0 - init_x, 30.0 - init_y, 0.0), "yaw": gate_transform(- (1 / 4) * torch.pi)},
         }
     )
@@ -68,6 +79,7 @@ class DroneRacerSceneCfg(InteractiveSceneCfg):
             pos=(0.0, 0.0, 0.0)  # new position
         )
     )
+    
 
     # sensors
     collision_sensor: ContactSensorCfg = ContactSensorCfg(prim_path="{ENV_REGEX_NS}/Robot/.*", debug_vis=True)
@@ -76,15 +88,17 @@ class DroneRacerSceneCfg(InteractiveSceneCfg):
         prim_path="{ENV_REGEX_NS}/Robot/body/camera",
         offset=TiledCameraCfg.OffsetCfg(pos=(0.14, 0.0, 0.05), rot=(1.0, 0.0, 0.0, 0.0), convention="world"),
         data_types=["rgb"],
-        spawn=sim_utils.PinholeCameraCfg(),
-        width=1000,
-        height=1000,
+        spawn=sim_utils.PinholeCameraCfg(
+            focal_length= focal_length , focus_distance = 400, horizontal_aperture = x_aperture, vertical_aperture = y_aperture, clipping_range = (0.1, 20.0)
+        ),
+        width=width,
+        height=height,
     )
 
     # lights
     dome_light = AssetBaseCfg(
         prim_path="/World/Light",
-        spawn=sim_utils.DomeLightCfg(color=(0.75, 0.75, 0.75), intensity=3000.0, texture_file="/home/tpark/Desktop/a2rl/IsaacLab/isaac_drone_racer/assets/university_workshop_4k.exr"),
+        spawn=sim_utils.DomeLightCfg(color=(0.75, 0.75, 0.75), intensity=3000.0, texture_file="assets/scenes/ludwikowice_farmland_4k.exr"),
     )
 
 
@@ -226,8 +240,8 @@ class DroneRacerEnvCfg(ManagerBasedRLEnvCfg):
         """Post initialization."""
 
         # Disable IMU and Tiled Camera
-        self.scene.imu = None
-        self.scene.tiled_camera = None
+        #self.scene.imu = None
+        #self.scene.tiled_camera = None
 
         # MDP settings
         self.observations.critic = None
@@ -266,10 +280,11 @@ class DroneRacerEnvCfg_PLAY(ManagerBasedRLEnvCfg):
         #self.scene.tiled_camera = None
 
         # MDP settings
-        self.observations.critic = None
+        #self.observations.critic = None
 
         # Disable push robot events
         self.events.push_robot = None
+        self.scene_bg = "ludwikowice_farmland_4k.exr"
 
         # Enable recording fpv footage
         # self.commands.target.record_fpv = True
